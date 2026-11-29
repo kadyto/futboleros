@@ -49,6 +49,19 @@ function displayDate(date: string | null) {
     ? dateFormatter.format(new Date(`${date}T12:00:00+02:00`))
     : "Fecha por confirmar";
 }
+function compareKickoff(a: Match, b: Match, direction: 1 | -1 = 1) {
+  const roundOrder = direction * (a.round - b.round);
+  if (!a.date || !b.date) {
+    return Number(!a.date) - Number(!b.date) || roundOrder;
+  }
+  // The API supplies Madrid-local dates and times as YYYY-MM-DD and HH:mm.
+  const dateOrder = a.date.localeCompare(b.date);
+  if (dateOrder) return direction * dateOrder;
+  if (!a.time || !b.time) {
+    return Number(!a.time) - Number(!b.time) || roundOrder;
+  }
+  return direction * a.time.localeCompare(b.time) || roundOrder;
+}
 function sameTeam(name: string, id: string | undefined, team: Team) {
   return id
     ? id === team.id
@@ -342,25 +355,23 @@ export default function App() {
   const played =
     data?.matches
       .filter(isPlayed)
-      .sort(
-        (a, b) =>
-          (b.date || "").localeCompare(a.date || "") || b.round - a.round,
-      ) || [];
+      .sort((a, b) => compareKickoff(a, b, -1)) || [];
   const upcoming =
     data?.matches
       .filter((m) => phaseOf(m, now) === "upcoming")
-      .sort(
-        (a, b) =>
-          (a.date || "9999").localeCompare(b.date || "9999") ||
-          a.round - b.round,
-      ) || [];
+      .sort(compareKickoff) || [];
   const pending =
     data?.matches
       .filter((m) => phaseOf(m, now) === "pending")
-      .sort(
-        (a, b) =>
-          (b.date || "").localeCompare(a.date || "") || b.round - a.round,
-      ) || [];
+      .sort((a, b) => compareKickoff(a, b, -1)) || [];
+  const calendarMatches =
+    calendarFilter === "upcoming"
+      ? upcoming
+      : calendarFilter === "pending"
+        ? pending
+        : calendarFilter === "played"
+          ? played
+          : [...(data?.matches ?? [])].sort(compareKickoff);
   const next = upcoming[0];
   const position =
     team && data ? findStanding(data.standings, team.name, team.id) : undefined;
@@ -907,14 +918,7 @@ export default function App() {
                       Exportar calendario
                     </a>
                   </div>
-                  {(calendarFilter === "upcoming"
-                    ? upcoming
-                    : calendarFilter === "pending"
-                      ? pending
-                      : calendarFilter === "played"
-                        ? played
-                        : [...data.matches].sort((a, b) => a.round - b.round)
-                  ).map((m) => (
+                  {calendarMatches.map((m) => (
                     <MatchRow
                       key={m.id}
                       match={m}
@@ -924,15 +928,9 @@ export default function App() {
                       showReport
                     />
                   ))}
-                  {!(
-                    calendarFilter === "upcoming"
-                      ? upcoming
-                      : calendarFilter === "pending"
-                        ? pending
-                        : calendarFilter === "played"
-                          ? played
-                          : data.matches
-                  ).length && <Empty text="No hay partidos en esta sección." />}
+                  {!calendarMatches.length && (
+                    <Empty text="No hay partidos en esta sección." />
+                  )}
                   <p className="panel-footnote">
                     <Info size={14} />
                     Los horarios pueden cambiar. Compruébalos antes de
