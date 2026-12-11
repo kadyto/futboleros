@@ -376,6 +376,24 @@ test("the worker displays a push without an open page and keeps notification lin
   await pending;
   assert.equal(shown[0].title, "Cambio en el calendario");
   assert.equal(shown[0].options.tag, "test-1");
+  for (const [title, tag] of [
+    ["Resultado publicado", "match-old-score"],
+    ["Acta publicada", "match-report"],
+    ["Resultado publicado", "announcement-manual"],
+  ]) {
+    pending = undefined;
+    handlers.push({
+      data: { json: () => ({ title, tag }) },
+      waitUntil: (task) => {
+        pending = task;
+      },
+    });
+    await pending;
+  }
+  assert.deepEqual(
+    shown.map((notice) => notice.options.tag),
+    ["test-1", "match-report", "announcement-manual"],
+  );
   handlers.notificationclick({
     notification: { close() {}, data: { url: "https://foreign.invalid/" } },
     waitUntil: (task) => {

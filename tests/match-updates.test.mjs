@@ -60,7 +60,7 @@ async function harness(t, matches = [match()]) {
     sent: [],
     updates: new Map(),
     targets: ["first-device"],
-    failPush: false,
+    failedTargets: new Set(),
     source: {
       team: {
         id: "1001",
@@ -89,7 +89,7 @@ async function harness(t, matches = [match()]) {
       list: async () => state.targets.map((id) => ({ id })),
       devices: async () => state.targets.map((id) => ({ id })),
       deliver: async (sub, payload) => {
-        if (state.failPush) return "retry";
+        if (state.failedTargets.has(sub.id)) return "retry";
         state.sent.push({ id: sub.id, payload });
         return "sent";
       },
@@ -174,7 +174,7 @@ test("a 200 match page, assigned ID and provisional scores do not imply a publis
   assert.equal(calls, 1);
 });
 
-test("polls once per hour without moving the daily review and persists result/report deduplication", async (t) => {
+test("updates scores silently and sends one report notice per match across hourly checks and restarts", async (t) => {
   const { state, watcher, options } = await harness(t);
   const daily = (await watcher.feed()).nextCheckAt;
   state.now -= 60_000;
@@ -189,13 +189,11 @@ test("polls once per hour without moving the daily review and persists result/re
   state.now += 60 * 60_000;
   await watcher.checkResults();
   let feed = await watcher.feed();
-  assert.deepEqual(
-    feed.events.map((e) => e.type),
-    ["result"],
-  );
-  assert.equal(state.sent.length, 1);
-  assert.match(state.sent[0].payload.body, /0–0/);
-  assert.equal(state.sent[0].payload.url, "/?view=calendar&filter=played");
+  assert.deepEqual(feed.events, []);
+  assert.deepEqual(state.sent, []);
+  const [played] = (await watcher.withResults(state.source)).matches;
+  assert.equal(played.status, "played");
+  assert.deepEqual([played.homeScore, played.awayScore], [0, 0]);
   assert.equal(feed.nextCheckAt, daily);
   const restored = new CalendarWatch(options);
   state.now += 60 * 60_000;
@@ -204,26 +202,26 @@ test("polls once per hour without moving the daily review and persists result/re
   feed = await restored.feed();
   assert.deepEqual(
     feed.events.map((e) => e.type),
-    ["report", "result"],
+    ["report"],
   );
-  const ids = feed.events.map((e) => e.id);
-  assert.equal(new Set(ids).size, 2);
-  assert.equal(state.sent.length, 2);
+  const [report] = feed.events;
+  assert.equal(state.sent.length, 1);
+  assert.equal(state.sent[0].payload.title, "Acta publicada");
+  assert.match(state.sent[0].payload.body, /0–0/);
+  assert.equal(state.sent[0].payload.url, "/?view=calendar&filter=played");
   const calls = state.calls.length;
   state.now += CHECK_INTERVAL;
   const again = new CalendarWatch(options);
   await again.check();
   await again.checkResults();
-  assert.deepEqual(
-    (await again.feed()).events.map((e) => e.id),
-    ids,
-  );
+  await again.checkResults({ force: true });
+  assert.deepEqual((await again.feed()).events, [report]);
   assert.equal(
     state.calls.length,
     calls,
     "published reports are never fetched again",
   );
-  assert.equal(state.sent.length, 2);
+  assert.equal(state.sent.length, 1);
   assert.equal((await again.status()).pendingDeliveries, 0);
   assert.doesNotMatch(
     JSON.stringify(await again.feed()),
@@ -258,14 +256,11 @@ test("manual checks immediately retry failed results without moving daily/hourly
   assert.equal(after.results.lastCheckedAt, new Date(state.now).toISOString());
   assert.equal(after.nextCheckAt, before.nextCheckAt);
   assert.equal(after.results.nextCheckAt, before.results.nextCheckAt);
-  assert.deepEqual(
-    after.events.map((event) => event.type),
-    ["result"],
-  );
+  assert.deepEqual(after.events, []);
   const restored = new CalendarWatch(options);
   await restored.checkResults({ force: true });
-  assert.equal((await restored.feed()).events.length, 1);
-  assert.equal(state.sent.length, 1);
+  assert.deepEqual((await restored.feed()).events, []);
+  assert.deepEqual(state.sent, []);
 });
 
 test("manual checks also work overnight while automated checks continue to wait for 08:00 Madrid", async (t) => {
@@ -305,7 +300,7 @@ test(
         await gate;
         return pending();
       }
-      return result();
+      return result(true);
     };
     const automatic = watcher.checkResults();
     await firstStarted;
@@ -316,7 +311,7 @@ test(
     assert.equal(calls, 2);
     assert.deepEqual(
       (await watcher.feed()).events.map((event) => event.type),
-      ["result"],
+      ["report"],
     );
     assert.equal(state.sent.length, 1);
   },
@@ -392,10 +387,7 @@ test("the manual results API requires an authenticated same-origin admin and exp
   assert.equal(status.results.lastError, null);
   assert.equal(status.nextCheckAt, before.nextCheckAt);
   assert.equal(status.results.nextCheckAt, before.results.nextCheckAt);
-  assert.deepEqual(
-    status.events.map((event) => event.type),
-    ["result"],
-  );
+  assert.deepEqual(status.events, []);
   unavailable = true;
   const failed = await request(url, route, {
     method: "POST",
@@ -427,7 +419,6 @@ test("keeps the same observation when the report ID or fixture round changes", a
   const { state, watcher, options } = await harness(t);
   state.updates.set("3001", result());
   await watcher.checkResults();
-  const original = (await watcher.feed()).events[0].id;
   state.source.matches[0].id = "4001";
   await watcher.check({ force: true });
   state.source.matches[0].round = 2;
@@ -436,18 +427,16 @@ test("keeps the same observation when the report ID or fixture round changes", a
   state.updates.set("4001", result(true));
   const restored = new CalendarWatch(options);
   await restored.checkResults();
-  const events = (await restored.feed()).events.filter((e) =>
-    ["result", "report"].includes(e.type),
-  );
-  assert.deepEqual(
-    events.map((e) => e.type),
-    ["report", "result"],
-  );
-  assert.equal(events[1].id, original);
-  assert.equal(
-    state.sent.filter((s) => s.payload.tag.startsWith("match-")).length,
-    2,
-  );
+  const events = (await restored.feed()).events;
+  assert.deepEqual(events.map((e) => e.type), ["report"]);
+  assert.equal(events[0].match.id, "4001");
+
+  state.source.matches[0].id = "5001";
+  await restored.check({ force: true });
+  const restarted = new CalendarWatch(options);
+  await restarted.checkResults({ force: true });
+  assert.deepEqual((await restarted.feed()).events, events);
+  assert.equal(state.sent.length, 1);
 });
 
 test("a pending report announces publication independently of an already known score", async (t) => {
@@ -517,26 +506,30 @@ test("retains observations through source outages and retries queued delivery af
   await watcher.checkResults();
   state.now += 60 * 60_000;
   state.updates.set("3001", new Error("source unavailable"));
-  state.updates.set("3002", result());
-  state.failPush = true;
+  state.updates.set("3002", result(true));
+  state.targets.push("second-device");
+  state.failedTargets.add("second-device");
   await watcher.checkResults();
   assert.ok((await watcher.feed()).results.lastError);
   assert.equal((await watcher.status()).pendingDeliveries, 1);
+  assert.deepEqual(state.sent.map((s) => s.id), ["first-device"]);
   state.targets.push("later-device");
-  state.failPush = false;
+  state.failedTargets.clear();
   state.now += 5 * 60_000;
   const restored = new CalendarWatch(options);
   await restored.check();
   assert.deepEqual(
     state.sent.map((s) => s.id),
-    ["first-device"],
+    ["first-device", "second-device"],
   );
+  assert.equal(state.sent[0].payload.tag, state.sent[1].payload.tag);
+  assert.equal((await restored.status()).pendingDeliveries, 0);
   assert.equal((await restored.feed()).events.length, 1);
   state.now += 55 * 60_000;
   state.updates.set("3001", result(true));
   await restored.checkResults();
   assert.equal((await restored.feed()).results.lastError, null);
-  assert.equal((await restored.feed()).events.length, 3);
+  assert.equal((await restored.feed()).events.length, 2);
   const tags = state.sent
     .filter((s) => s.id === "first-device")
     .map((s) => s.payload.tag);
@@ -554,8 +547,8 @@ test("does not send or advance deduplication when the atomic state write fails",
   assert.equal(state.sent.length, 0);
   watcher.store.write = original;
   await watcher.checkResults();
-  assert.equal(state.sent.length, 2);
-  assert.equal((await watcher.feed()).events.length, 2);
+  assert.equal(state.sent.length, 1);
+  assert.equal((await watcher.feed()).events.length, 1);
 });
 
 test("discards an in-flight result if the configured team changes", async (t) => {
@@ -573,13 +566,76 @@ test("discards an in-flight result if the configured team changes", async (t) =>
   assert.equal((await watcher.feed()).events.length, 0);
 });
 
+test("removes old score notices and pending deliveries while preserving scores and manual notices", async (t) => {
+  const { directory, state, options } = await harness(t);
+  const file = path.join(directory, "calendar-watch.json");
+  const legacy = JSON.parse(await readFile(file, "utf8"));
+  legacy.version = 1;
+  const createdAt = new Date(state.now).toISOString();
+  const scoreNotice = {
+    id: "old-score",
+    type: "result",
+    createdAt,
+    match: match({ homeScore: 0, awayScore: 0 }),
+  };
+  const announcement = {
+    id: "manual",
+    type: "announcement",
+    createdAt,
+    title: "Resultado publicado",
+    body: "Aviso manual del equipo.",
+  };
+  legacy.events = [announcement, scoreNotice];
+  legacy.outbox = [
+    [scoreNotice.id, "result", "match-old-score"],
+    [announcement.id, "announcement", "announcement-manual"],
+    ["old-retry", "result", "match-old-retry"],
+  ].map(([id, kind, tag]) => ({
+    id,
+    kind,
+    teamId: legacy.teamId,
+    createdAt,
+    nextAttemptAt: id === "old-retry" ? state.now + 60_000 : state.now,
+    targets: ["first-device"],
+    payload: { title: "Resultado publicado", tag },
+  }));
+  Object.assign(legacy.results.matches[0], {
+    score: [0, 0],
+    report: false,
+    lastPolledAt: createdAt,
+  });
+  await writeFile(file, JSON.stringify(legacy));
+
+  const restarted = new CalendarWatch(options);
+  assert.deepEqual((await restarted.feed()).events, [announcement]);
+  assert.equal((await restarted.status()).pendingDeliveries, 1);
+  const snapshot = await restarted.withResults(state.source);
+  assert.equal(snapshot.matches[0].status, "played");
+  assert.deepEqual(
+    [snapshot.matches[0].homeScore, snapshot.matches[0].awayScore],
+    [0, 0],
+  );
+  await restarted.check();
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  assert.deepEqual(saved.events, [announcement]);
+  assert.deepEqual(saved.outbox, []);
+  assert.equal(saved.results.matches[0].scoreObservedAt, createdAt);
+  assert.deepEqual(
+    state.sent.map((entry) => entry.payload.tag),
+    ["announcement-manual"],
+  );
+  const again = new CalendarWatch(options);
+  assert.deepEqual(await again.withResults(state.source), snapshot);
+});
+
 test("migrates existing volumes and runs hourly checks autonomously alongside the daily timer", async (t) => {
   const { directory, state, watcher } = await harness(t);
   const file = path.join(directory, "calendar-watch.json");
   const legacy = JSON.parse(await readFile(file, "utf8"));
+  legacy.version = 1;
   delete legacy.results;
   await writeFile(file, JSON.stringify(legacy));
-  state.updates.set("3001", result());
+  state.updates.set("3001", result(true));
   watcher.start({ interval: 10 });
   t.after(() => watcher.stop());
   for (let i = 0; i < 100 && !state.sent.length; i++) await pause(10);
@@ -590,6 +646,6 @@ test("migrates existing volumes and runs hourly checks autonomously alongside th
   assert.equal(Date.parse(feed.results.nextCheckAt) - state.now, 60 * 60_000);
   assert.deepEqual(
     feed.events.map((e) => e.type),
-    ["result"],
+    ["report"],
   );
 });

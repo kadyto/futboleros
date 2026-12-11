@@ -4,10 +4,11 @@ import { JsonFile } from "./json-file.mjs";
 import {
   applyMatchResults,
   initialResults,
-  matchPayload,
   nextResultCheck,
   observeMatch,
   pendingMatches,
+  reportPayload,
+  restoreScoreObservations,
   resultHours,
   trackMatches,
 } from "./match-updates.mjs";
@@ -49,7 +50,7 @@ const fixtureKey = (match) =>
 const relevant = (match, today) =>
   !match.played && (!match.date || match.date >= today);
 const initial = (teamId = null) => ({
-  version: 1,
+  version: 2,
   teamId,
   season: null,
   baseline: null,
@@ -235,15 +236,24 @@ export class CalendarWatch {
     this.queue = result.catch(() => {});
     return result;
   }
-  async read() {
+  async read({ persistMigration = false } = {}) {
     const state = await this.store.read();
     if (
-      state.version !== 1 ||
+      ![1, 2].includes(state.version) ||
       !Array.isArray(state.events) ||
       !Array.isArray(state.outbox)
     )
       throw new Error("El estado del calendario no es válido.");
     state.results ||= initialResults();
+    if (state.version === 1) {
+      restoreScoreObservations(state.results, state.events);
+      state.events = state.events.filter((event) => event.type !== "result");
+      state.outbox = state.outbox.filter((job) => job.kind !== "result");
+      if (!state.outbox.length) state.lastPushError = null;
+      state.version = 2;
+      // Only queued operations may write the migrated file.
+      if (persistMigration) await this.store.write(state);
+    }
     return state;
   }
   snapshot(snapshot) {
@@ -265,7 +275,7 @@ export class CalendarWatch {
   setup(snapshot) {
     return this.run(async () => {
       if ((await this.settings.read()).team?.id !== snapshot.team.id) return;
-      const state = await this.read();
+      const state = await this.read({ persistMigration: true });
       if (
         state.teamId === snapshot.team.id &&
         state.season === snapshot.team.season &&
@@ -301,7 +311,7 @@ export class CalendarWatch {
           "Ha cambiado el equipo configurado. Recarga el panel antes de enviar el aviso.",
           409,
         );
-      let state = await this.read();
+      let state = await this.read({ persistMigration: true });
       if (state.teamId !== config.team.id) state = initial(config.team.id);
       const previous = state.events.find((event) => event.id === message.id);
       if (previous) {
@@ -377,7 +387,7 @@ export class CalendarWatch {
   sendPending() {
     return this.run(async () => {
       const config = await this.settings.read();
-      const state = await this.read();
+      const state = await this.read({ persistMigration: true });
       if (state.teamId === config.team?.id) await this.deliver(state);
     });
   }
@@ -396,7 +406,7 @@ export class CalendarWatch {
     const config = await this.settings.read();
     if (!config.team) return;
     const now = this.clock();
-    let state = await this.read();
+    let state = await this.read({ persistMigration: true });
     if (state.teamId !== config.team.id) state = initial(config.team.id);
     if (
       force ||
@@ -483,7 +493,7 @@ export class CalendarWatch {
       if (force) throw failure("Todavía no hay un equipo configurado.", 409);
       return;
     }
-    const state = await this.read();
+    const state = await this.read({ persistMigration: true });
     if (state.teamId !== config.team.id || state.results.matches === null) {
       if (force)
         throw failure(
@@ -505,13 +515,12 @@ export class CalendarWatch {
     for (const entry of pendingMatches(results, config.team.id, now)) {
       try {
         const update = await this.loadMatch(entry.match, config.team.id);
-        events.push(
-          ...observeMatch(entry, update, {
-            teamId: state.teamId,
-            season: state.season,
-            now,
-          }),
-        );
+        const event = observeMatch(entry, update, {
+          teamId: state.teamId,
+          season: state.season,
+          now,
+        });
+        if (event) events.push(event);
       } catch {
         failed = true;
       }
@@ -534,7 +543,7 @@ export class CalendarWatch {
           createdAt: event.createdAt,
           nextAttemptAt: now,
           targets: [...targets],
-          payload: matchPayload(event),
+          payload: reportPayload(event),
         });
     }
     results.nextCheckAt = nextResultCheck(now);
@@ -635,7 +644,7 @@ export class CalendarWatch {
         state.season !== snapshot.team.season
       )
         return snapshot;
-      return applyMatchResults(snapshot, state.results, state.events);
+      return applyMatchResults(snapshot, state.results);
     } catch {
       // Notification storage must not take the public team offline.
       return snapshot;

@@ -21,10 +21,10 @@ export type Announcement = {
   title: string;
   body: string;
 };
-type MatchEvent = {
+type ReportEvent = {
   id: string;
   createdAt: string;
-  type: "result" | "report";
+  type: "report";
   match: CalendarEvent["match"] & {
     id: string;
     homeScore: number;
@@ -32,7 +32,7 @@ type MatchEvent = {
   };
 };
 export type NotificationFeed = {
-  events: (CalendarEvent | Announcement | MatchEvent)[];
+  events: (CalendarEvent | Announcement | ReportEvent)[];
   lastCheckedAt: string | null;
   nextCheckAt: string | null;
   lastError: string | null;
@@ -292,9 +292,8 @@ export default function NotificationCenter({
             <p>
               Revisamos el calendario cada 24 horas. Aquí verás los cambios de
               fecha, hora, campo y estado, además de nuevos partidos publicados
-              y los avisos de la administración. Los resultados y las actas
-              pendientes se comprueban cada hora de 08:00 a 23:00, hora de
-              Madrid.
+              y los avisos de la administración. Las actas pendientes se
+              comprueban cada hora de 08:00 a 23:00, hora de Madrid.
             </p>
             <section
               className="notification-preferences"
@@ -425,24 +424,21 @@ export default function NotificationCenter({
                           {event.body}
                         </p>
                       </>
-                    ) : event.type === "result" || event.type === "report" ? (
+                    ) : event.type === "report" ? (
                       <>
                         <p>
-                          {event.type === "report"
-                            ? "Acta publicada"
-                            : "Resultado publicado"}
-                          : {event.match.homeScore}–{event.match.awayScore}.
+                          Acta publicada: {event.match.homeScore}–
+                          {event.match.awayScore}.
                         </p>
-                        {event.type === "report" &&
-                          matchReportUrl(event.match.id) && (
-                            <a
-                              href={matchReportUrl(event.match.id)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              Ver acta <ExternalLink size={12} />
-                            </a>
-                          )}
+                        {matchReportUrl(event.match.id) && (
+                          <a
+                            href={matchReportUrl(event.match.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Ver acta <ExternalLink size={12} />
+                          </a>
+                        )}
                       </>
                     ) : event.type === "added" ? (
                       <p>Nuevo partido publicado.</p>
@@ -458,16 +454,14 @@ export default function NotificationCenter({
                       className="notification-calendar"
                       onClick={() => {
                         onCalendar(
-                          ["announcement", "result", "report"].includes(
-                            event.type,
-                          )
+                          ["announcement", "report"].includes(event.type)
                             ? "played"
                             : "all",
                         );
                         setOpen(false);
                       }}
                     >
-                      {["announcement", "result", "report"].includes(event.type)
+                      {["announcement", "report"].includes(event.type)
                         ? "Ver resultados"
                         : "Ver calendario"}
                     </button>

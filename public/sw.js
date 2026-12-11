@@ -6,6 +6,13 @@ self.addEventListener("push", (event) => {
     return;
   }
   if (!data || typeof data.title !== "string") return;
+  // An old push may already be queued at the provider.
+  if (
+    data.title === "Resultado publicado" &&
+    typeof data.tag === "string" &&
+    data.tag.startsWith("match-")
+  )
+    return;
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body:

@@ -112,10 +112,7 @@ const path = require("node:path");
       initialStatus.results.nextCheckAt,
     );
     assert.equal(checked.results.lastCheckedAt, new Date(now).toISOString());
-    assert.deepEqual(
-      checked.events.map((event) => event.type),
-      ["result"],
-    );
+    assert.deepEqual(checked.events, []);
     await page.goto(base);
     await page.locator(".results-panel .match-row").waitFor();
     assert.deepEqual(
@@ -130,9 +127,8 @@ const path = require("node:path");
     await page
       .getByRole("button", { name: /^Avisos de partidos(?:, \d+ sin leer)?$/ })
       .click();
-    await page
-      .getByText("Resultado publicado: 0–0.", { exact: true })
-      .waitFor();
+    await page.getByText("Sin cambios registrados", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Resultado publicado").count(), 0);
     assert.equal(
       await page.getByRole("link", { name: "Ver acta", exact: true }).count(),
       0,
@@ -189,7 +185,7 @@ const path = require("node:path");
     );
     assert.equal(await report.getAttribute("target"), "_blank");
     assert.match(await report.getAttribute("rel"), /noopener/);
-    assert.equal(await page.locator(".notification-list article").count(), 2);
+    assert.equal(await page.locator(".notification-list article").count(), 1);
     await page.waitForFunction(
       () => document.documentElement.scrollWidth <= innerWidth,
     );
@@ -217,7 +213,7 @@ const path = require("node:path");
     });
     assert.deepEqual(errors, []);
     console.log(
-      "Results browser checks passed: manual results/report rechecks before the next slot, distinct notices, failed check feedback and recovery, report link, unchanged schedules and mobile layout.",
+      "Results browser checks passed: manual results/report rechecks, silent score updates, one report notice, failed check feedback and recovery, report link, unchanged schedules and mobile layout.",
     );
   } finally {
     if (browser) await browser.close();

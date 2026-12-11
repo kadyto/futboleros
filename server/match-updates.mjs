@@ -141,36 +141,53 @@ export function observeMatch(entry, update, { teamId, season, now }) {
   const score = scoreOf(update);
   if (update.reportPublished && !score)
     throw new Error("Acta sin resultado válido.");
-  const newResult = score && entry.score === null;
   const newReport =
     update.reportPublished &&
     entry.report !== true &&
-    (entry.report === false || newResult);
-  const events = [];
-  for (const type of [newResult && "result", newReport && "report"].filter(
-    Boolean,
-  )) {
-    const id = createHash("sha256")
-      .update(`${teamId}:${season}:${entry.key}:${type}`)
-      .digest("hex");
-    events.push({
-      id,
-      type,
-      createdAt: new Date(now).toISOString(),
-      match: { ...entry.match, homeScore: score[0], awayScore: score[1] },
-    });
-  }
+    (entry.report === false || entry.score === null);
+  const observedAt = new Date(now).toISOString();
   if (score) {
     entry.score = score;
-    entry.scoreObservedAt = new Date(now).toISOString();
+    entry.scoreObservedAt = observedAt;
     entry.scoreIdentity = identityOf(entry.match);
   }
   entry.report = entry.report === true || Boolean(update.reportPublished);
-  entry.lastPolledAt = new Date(now).toISOString();
-  return events;
+  entry.lastPolledAt = observedAt;
+  if (!newReport) return null;
+  return {
+    id: createHash("sha256")
+      .update(`${teamId}:${season}:${entry.key}:report`)
+      .digest("hex"),
+    type: "report",
+    createdAt: observedAt,
+    match: { ...entry.match, homeScore: score[0], awayScore: score[1] },
+  };
 }
 
-export function applyMatchResults(snapshot, results, events = []) {
+export function restoreScoreObservations(results, events) {
+  for (const entry of results.matches || []) {
+    if (
+      !Array.isArray(entry.score) ||
+      (Number.isFinite(Date.parse(entry.scoreObservedAt)) && entry.scoreIdentity)
+    )
+      continue;
+    // Older volumes only recorded the observation time in the notice.
+    const evidence = events.find(
+      (event) =>
+        (event.type === "result" || event.type === "report") &&
+        Number.isFinite(Date.parse(event.createdAt)) &&
+        sameIdentity(event.match, entry.match) &&
+        event.match.homeScore === entry.score[0] &&
+        event.match.awayScore === entry.score[1],
+    );
+    if (evidence) {
+      entry.scoreObservedAt = evidence.createdAt;
+      entry.scoreIdentity = identityOf(evidence.match);
+    }
+  }
+}
+
+export function applyMatchResults(snapshot, results) {
   if (!Array.isArray(results?.matches)) return snapshot;
   const observed = new Map(
     results.matches.map((entry) => [entry.match.id, entry]),
@@ -187,22 +204,11 @@ export function applyMatchResults(snapshot, results, events = []) {
       awayScore: entry.score[1],
     });
     if (!score) return match;
-    let observedAt = Date.parse(entry.scoreObservedAt);
-    let identity = entry.scoreIdentity;
-    if (!Number.isFinite(observedAt) || !identity) {
-      // Older volumes have no observation timestamp. Only an actual result/report
-      // event proves that this score was observed; lastPolledAt can be a blank response.
-      const evidence = events.find(
-        (event) =>
-          ["result", "report"].includes(event.type) &&
-          sameIdentity(event.match, match) &&
-          event.match.homeScore === score[0] &&
-          event.match.awayScore === score[1],
-      );
-      observedAt = Date.parse(evidence?.createdAt);
-      identity = evidence?.match;
-    }
-    if (!Number.isFinite(observedAt) || !sameIdentity(identity, match))
+    const observedAt = Date.parse(entry.scoreObservedAt);
+    if (
+      !Number.isFinite(observedAt) ||
+      !sameIdentity(entry.scoreIdentity, match)
+    )
       return match;
     // Keep a newer calendar correction. A temporary missing score must not turn
     // an already confirmed result back into an upcoming fixture.
@@ -222,10 +228,10 @@ export function applyMatchResults(snapshot, results, events = []) {
   return changed ? { ...snapshot, matches } : snapshot;
 }
 
-export function matchPayload(event) {
+export function reportPayload(event) {
   const { match } = event;
   return {
-    title: event.type === "report" ? "Acta publicada" : "Resultado publicado",
+    title: "Acta publicada",
     body: `${match.home} ${match.homeScore}–${match.awayScore} ${match.away}`.slice(
       0,
       420,

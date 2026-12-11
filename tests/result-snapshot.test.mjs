@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { applyMatchResults } from "../server/match-updates.mjs";
+import {
+  applyMatchResults,
+  restoreScoreObservations,
+} from "../server/match-updates.mjs";
 import { fakeProvider, request, signIn, startTestApp } from "./helpers.mjs";
 
 const fixture = (extra = {}) => ({
@@ -98,23 +101,20 @@ test("legacy result events are usable evidence but a recent blank poll or baseli
   delete entry.scoreObservedAt;
   delete entry.scoreIdentity;
   entry.lastPolledAt = "2026-10-24T19:00:00.000Z";
+  const results = { matches: [entry] };
   const base = snapshot();
-  assert.equal(applyMatchResults(base, { matches: [entry] }), base);
+  assert.equal(applyMatchResults(base, results), base);
   const event = {
     type: "result",
     createdAt: "2026-10-24T17:30:00.000Z",
     match: fixture({ status: "played", homeScore: 2, awayScore: 1 }),
   };
-  assert.equal(
-    applyMatchResults(base, { matches: [entry] }, [event]).matches[0].homeScore,
-    2,
-  );
-  assert.equal(
-    applyMatchResults(base, { matches: [entry] }, [
-      { ...event, match: fixture({ homeScore: 9, awayScore: 9 }) },
-    ]),
-    base,
-  );
+  restoreScoreObservations(results, [
+    { ...event, match: fixture({ homeScore: 9, awayScore: 9 }) },
+  ]);
+  assert.equal(applyMatchResults(base, results), base);
+  restoreScoreObservations(results, [event]);
+  assert.equal(applyMatchResults(base, results).matches[0].homeScore, 2);
 });
 
 test("the public API immediately uses persisted hourly results across restart without reloading the full snapshot", async (t) => {
