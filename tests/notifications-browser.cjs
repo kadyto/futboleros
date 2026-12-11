@@ -239,7 +239,7 @@ const path = require("node:path");
       await page.locator(".notification-list strong").textContent(),
       upcoming.time,
     );
-    assert.equal(await page.locator(".notification-count").count(), 0);
+    await page.locator(".notification-count").waitFor({ state: "detached" });
     await page.screenshot({ path: "test-results/notifications-desktop.png" });
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 844 });
